@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RISQUES — état des risques d'un bien</title>
+<!-- RISQUES — page d'accueil (30/11/2026, demandée par JFD pour la tuile du lanceur FIDAL Apps).
+     Une adresse ou une référence cadastrale, puis l'état des risques (ERP) ou le rapport de synthèse, en PDF.
+     La page n'appelle que les fonctions déjà en ligne de RISQUES (/api/ou, /api/erp, /api/synthese), celles
+     qu'utilisent MARTEAU et FUSION ; rien n'est conservé ici. -->
+<style>
+  :root{--nuit:#0F2238;--canard:#33838B;--or:#FFC900;--carmin:#A01040;--fond:#F6F8FA;--papier:#fff;--trait:#D9E1E8;--gris:#5B6B7A;--texte:#0F2238;
+    box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+  @media (prefers-color-scheme:dark){:root{--fond:#0B1626;--papier:#132439;--trait:#24384F;--gris:#9FB0C3;--texte:#E6EDF5;color-scheme:dark}}
+  *{box-sizing:inherit}
+  body{margin:0;background:var(--fond);color:var(--texte);font:15px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+  header{background:var(--nuit);color:#fff;padding:18px 20px 16px}
+  header h1{margin:0;font:600 22px/1.2 Georgia,"Times New Roman",serif;letter-spacing:.5px}
+  header p{margin:4px 0 0;color:rgba(255,255,255,.7);font-size:13px}
+  main{max-width:640px;margin:0 auto;padding:16px}
+  section{background:var(--papier);border:1px solid var(--trait);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+  h2{margin:0 0 8px;font:600 16px Georgia,serif}
+  label{display:block;font-size:12.5px;color:var(--gris);margin:8px 0 4px}
+  input[type=text]{width:100%;padding:11px 12px;border:1px solid var(--trait);border-radius:10px;background:transparent;color:inherit;font:inherit;font-size:16px}
+  input:focus,button:focus-visible{outline:2px solid var(--canard);outline-offset:1px}
+  .ligne{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+  .ligne input{flex:1 1 220px}
+  button{padding:10px 14px;border-radius:10px;border:1px solid var(--canard);background:var(--canard);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+  button.second{background:transparent;color:var(--canard)}
+  button:disabled{opacity:.55;cursor:default}
+  .cands{list-style:none;margin:10px 0 0;padding:0}
+  .cands li{border-top:1px solid var(--trait);padding:8px 0}
+  .cands button{margin-top:4px;padding:6px 10px;font-size:13px}
+  .ref{font-family:ui-monospace,Consolas,monospace;font-size:14px}
+  .choisie{font-size:15px}
+  .aide{color:var(--gris);font-size:12.5px;margin:6px 0 0}
+  .msg{margin-top:8px;font-size:13.5px}
+  .msg.erreur{color:var(--carmin)}
+  .cocher{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13.5px}
+</style>
+</head>
+<body>
+<header><h1>RISQUES</h1><p>État des risques et rapport de synthèse d'un bien</p></header>
+<main>
+  <section>
+    <h2>Le bien</h2>
+    <form id="f-adresse" class="ligne">
+      <div style="flex:1 1 260px"><label for="adresse">Adresse</label><input type="text" id="adresse" placeholder="12 boulevard Béranger, Tours" autocomplete="street-address"></div>
+      <button type="submit">Chercher</button>
+    </form>
+    <ul class="cands" id="cands"></ul>
+    <form id="f-ref" class="ligne" style="margin-top:6px">
+      <div style="flex:1 1 260px"><label for="ref">ou référence cadastrale</label><input type="text" id="ref" class="ref" placeholder="62160-000-XM-0307" autocapitalize="characters" spellcheck="false"></div>
+      <button type="submit" class="second">Retenir</button>
+    </form>
+    <p class="aide">Forme : code INSEE de la commune, préfixe, section, numéro (par exemple 75108-000-AB-0012).</p>
+    <div class="msg" id="msg" aria-live="polite"></div>
+  </section>
+  <section id="s-docs" hidden>
+    <h2>Documents</h2>
+    <p class="choisie">Parcelle retenue : <b class="ref" id="retenue"></b></p>
+    <label for="dossier">Numéro de dossier (facultatif)</label>
+    <input type="text" id="dossier" maxlength="40" placeholder="0042">
+    <label class="cocher"><input type="checkbox" id="sans-cartes"> Sans cartes (plus rapide)</label>
+    <div class="ligne" style="margin-top:12px">
+      <button type="button" id="b-erp">État des risques (PDF)</button>
+      <button type="button" id="b-synthese" class="second">Rapport de synthèse (PDF)</button>
+    </div>
+    <p class="aide">Le document s'ouvre dans un nouvel onglet ; comptez jusqu'à une minute avec les cartes.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const FORME = /^\d[0-9AB]\d{3}-\d{3}-[0-9A-Z]{2}-\d{4}$/;
+let retenue = "";
+function message(t, erreur){ $("msg").textContent = t || ""; $("msg").className = "msg" + (erreur ? " erreur" : ""); }
+function normaliser(v){
+  const t = String(v || "").trim().toUpperCase().split(/[\s-]+/).filter(Boolean);
+  if(t.length !== 3 && t.length !== 4) return "";   // commune, (préfixe), section, numéro
+  const [insee, prefixe, section, numero] = t.length === 4 ? t : [t[0], "0", t[1], t[2]];
+  if(!/^\d[0-9AB]\d{3}$/.test(insee) || !/^\d{1,3}$/.test(prefixe) || !/^[0-9A-Z]{1,2}$/.test(section) || !/^\d{1,4}$/.test(numero)) return "";
+  return insee + "-" + prefixe.padStart(3, "0") + "-" + section.padStart(2, "0") + "-" + numero.padStart(4, "0");
+}
+function retenir(ref){
+  retenue = ref; $("retenue").textContent = ref; $("s-docs").hidden = false; message("");
+  $("s-docs").scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+const echap = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+$("f-adresse").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const a = $("adresse").value.trim(); if(!a) return;
+  message("Recherche…"); $("cands").innerHTML = "";
+  try{
+    const r = await fetch("/api/ou?n=3&adresse=" + encodeURIComponent(a)); const d = await r.json();
+    if(d.resultat === "ECHEC" || !d.candidats){ message(d.cause || "Adresse introuvable.", true); return; }
+    const lignes = [];
+    d.candidats.forEach((c) => {
+      const lib = c.adresse ? (c.adresse.libelle || c.adresse.label || [c.adresse.numero, c.adresse.voie, c.adresse.commune].filter(Boolean).join(" ")) : "";
+      (c.parcelles || []).forEach((p) => lignes.push('<li>' + echap(lib) + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + '<br><button type="button" data-ref="' + echap(p.reference) + '">Retenir cette parcelle</button></li>'));
+      if(!(c.parcelles || []).length && c.cause) lignes.push('<li>' + echap(lib) + '<br><span class="aide">' + echap(c.cause) + "</span></li>");
+    });
+    $("cands").innerHTML = lignes.join("") || '<li class="aide">Aucune parcelle trouvée.</li>';
+    message(lignes.length ? "Vérifiez la commune et le numéro avant de retenir une parcelle." : "");
+    $("cands").querySelectorAll("[data-ref]").forEach((b) => b.addEventListener("click", () => retenir(b.dataset.ref)));
+  }catch(x){ message("RISQUES ne répond pas. Réessayez.", true); }
+});
+$("f-ref").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const r = normaliser($("ref").value);
+  if(!r || !FORME.test(r)){ message("Référence non reconnue : code INSEE, préfixe, section, numéro.", true); return; }
+  $("ref").value = r; retenir(r);
+});
+function ouvrir(chemin){
+  if(!retenue) return;
+  const p = new URLSearchParams({parcelle: retenue});
+  const dossier = $("dossier").value.trim(); if(dossier) p.set("dossier", dossier);
+  if($("sans-cartes").checked) p.set("cartes", "0");
+  window.open(chemin + "?" + p.toString(), "_blank", "noopener");
+}
+$("b-erp").addEventListener("click", () => ouvrir("/api/erp"));
+$("b-synthese").addEventListener("click", () => ouvrir("/api/synthese"));
+window.RISQUES_ESSAI = { normaliser, FORME };
+</script>
+</body>
+</html>
