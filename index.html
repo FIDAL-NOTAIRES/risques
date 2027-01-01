@@ -142,7 +142,7 @@ function lignesCandidat(c){
   if(!parcelles.length) return ['<li>' + echap(lib) + flou + '<br><span class="aide">' + echap(c.cause || "Aucune parcelle trouvée.") + "</span></li>"];
   return parcelles.map((p) => {
     const loin = c.elargi_m ? '<span class="vigie">Le point de l\'adresse tombe hors parcelle (voirie probable) : parcelle voisine' +
-      (p.distance_m != null ? ", à environ " + echap(p.distance_m) + " m du point" : "") + ". À vérifier avant de retenir.</span>" : "";
+      (p.distance_m != null ? (p.distance_m < 1 ? ", à moins d'un mètre du point" : ", à environ " + echap(p.distance_m) + " m du point") : "") + ". À vérifier avant de retenir.</span>" : "";
     return '<li>' + echap(lib) + flou + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + loin +
       '<br><button type="button" data-ref="' + echap(p.reference) + '">Retenir cette parcelle</button></li>';
   });
