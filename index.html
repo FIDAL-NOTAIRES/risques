@@ -42,10 +42,34 @@
   .msg{margin-top:8px;font-size:13.5px}
   .msg.erreur{color:var(--carmin)}
   .cocher{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13.5px}
+  /* ---------- 01/01/2027 (JFD) — habillage au format VITIS, bleu canard. Style seul : aucun appel, aucune donnée touchés.
+     Bandeau-carte à filet canard, marque FIDAL / NOTAIRES à barre dorée, titre en canard foncé (cyan en sombre). ---------- */
+  :root{--canardf:#256A71;--titreTete:#256A71}
+  @media (prefers-color-scheme:dark){:root{--titreTete:#6DD5DC}}
+  header.tete{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;width:min(608px,calc(100% - 32px));margin:18px auto 0;background:var(--papier);color:var(--texte);
+    border:1px solid var(--trait);border-bottom:3px solid var(--canard);border-radius:14px;padding:16px 20px}
+  .tete .marque{display:flex;align-items:baseline;gap:7px;white-space:nowrap}
+  .tete .marque .fidal{font:400 24px/1 Georgia,"Times New Roman",serif;letter-spacing:1px;color:var(--texte)}
+  .tete .marque .oblique{font:300 31px/1 Georgia,serif;color:#D4AF6A;transform:translateY(2px)}
+  .tete .marque .notaires{font:500 10.5px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:2.4px;color:var(--texte)}
+  .tete .titre{flex:1 1 220px;min-width:0;padding-left:20px;border-left:1px solid var(--trait)}
+  header.tete h1{margin:0;font:400 28px/1.05 Georgia,"Times New Roman",serif;letter-spacing:1px;color:var(--titreTete)}
+  header.tete .titre small{display:block;margin-top:6px;color:var(--gris);font:500 10.5px/1.3 "Segoe UI",system-ui,sans-serif;letter-spacing:1.4px;text-transform:uppercase}
+  header.tete .picto{width:40px;height:40px;flex:none;color:var(--titreTete)}
+  h2{color:var(--titreTete)}
+  button{background:var(--canardf);border-color:var(--canardf);min-height:42px}
+  button.second{color:var(--titreTete);border-color:var(--titreTete);background:transparent}
+  .cands button{min-height:0}
+  @media (max-width:560px){header.tete{padding:14px 16px;gap:8px 14px}.tete .titre{padding-left:0;border-left:0;flex-basis:100%}header.tete h1{font-size:25px}header.tete .picto{display:none}}
 </style>
 </head>
 <body>
-<header><h1>RISQUES</h1><p>État des risques et rapport de synthèse d'un bien</p></header>
+<!-- 01/01/2027 (JFD) — habillage au format VITIS, bleu canard, comme TRAVAUX, URBA, XYLO, HISTO et PRIX : bandeau-carte FIDAL / NOTAIRES. Style seul. -->
+<header class="tete">
+  <div class="marque" aria-label="FIDAL Notaires"><span class="fidal">FIDAL</span><span class="oblique">/</span><span class="notaires">NOTAIRES</span></div>
+  <div class="titre"><h1>RISQUES</h1><small>État des risques et rapport de synthèse d'un bien</small></div>
+  <svg class="picto" aria-hidden="true" viewBox="0 0 50 50" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M25 6 L45 42 H5 Z"/><path d="M25 20 V30"/><circle cx="25" cy="36" r="1.3"/></svg>
+</header>
 <main>
   <section>
     <h2>Le bien</h2>
