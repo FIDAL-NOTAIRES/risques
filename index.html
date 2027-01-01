@@ -60,6 +60,19 @@
   button{background:var(--canardf);border-color:var(--canardf);min-height:42px}
   button.second{color:var(--titreTete);border-color:var(--titreTete);background:transparent}
   .cands button{min-height:0}
+  /* ---------- 01/01/2027 (JFD : « ça ne génère pas la recherche automatique de la bonne adresse ») — propositions
+     d'adresses pendant la frappe, sous le champ ; note de vigilance quand la parcelle vient d'une recherche élargie. ---------- */
+  .champ-adresse{position:relative;flex:1 1 260px}
+  .propos{position:absolute;left:0;right:0;top:100%;z-index:20;list-style:none;margin:4px 0 0;padding:4px;background:var(--papier);
+    border:1px solid var(--trait);border-radius:12px;box-shadow:0 10px 28px rgba(15,34,56,.18);max-height:320px;overflow:auto}
+  .propos[hidden]{display:none}
+  .propos li{padding:9px 10px;border-radius:8px;cursor:pointer;font-size:14.5px;line-height:1.3}
+  .propos li small{display:block;color:var(--gris);font-size:12px}
+  .propos li.actif,.propos li:hover{background:rgba(51,131,139,.14)}
+  .cands .vigie{display:block;color:#A65A00;font-size:12.5px;margin-top:2px}
+  .cands .vigie + br{display:none}
+  .cands .vigie ~ button{margin-top:8px}
+  @media (prefers-color-scheme:dark){.cands .vigie{color:#F2B25C}}
   @media (max-width:560px){header.tete{padding:14px 16px;gap:8px 14px}.tete .titre{padding-left:0;border-left:0;flex-basis:100%}header.tete h1{font-size:25px}header.tete .picto{display:none}}
 </style>
 </head>
@@ -74,9 +87,10 @@
   <section>
     <h2>Le bien</h2>
     <form id="f-adresse" class="ligne">
-      <div style="flex:1 1 260px"><label for="adresse">Adresse</label><input type="text" id="adresse" placeholder="12 boulevard Béranger, Tours" autocomplete="street-address"></div>
+      <div class="champ-adresse"><label for="adresse">Adresse</label><input type="text" id="adresse" placeholder="12 boulevard Béranger, Tours" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="propos"><ul class="propos" id="propos" role="listbox" hidden></ul></div>
       <button type="submit">Chercher</button>
     </form>
+    <p class="aide" id="aide-adresse">Tapez l'adresse : les propositions s'affichent sous le champ. Choisissez la bonne, la parcelle est cherchée aussitôt.</p>
     <ul class="cands" id="cands"></ul>
     <form id="f-ref" class="ligne" style="margin-top:6px">
       <div style="flex:1 1 260px"><label for="ref">ou référence cadastrale</label><input type="text" id="ref" class="ref" placeholder="62160-000-XM-0307" autocapitalize="characters" spellcheck="false"></div>
@@ -115,24 +129,87 @@ function retenir(ref){
   $("s-docs").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 const echap = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-$("f-adresse").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const a = $("adresse").value.trim(); if(!a) return;
+// 01/01/2027 — affichage des parcelles trouvées. CORRIGÉ : la page lisait « parcelles », le serveur rend « parcelle »
+// (la plus probable) et « autres » : aucune parcelle trouvée ne s'affichait. Recherche élargie (10 m puis 25 m) demandée
+// au serveur quand le point de l'adresse tombe sur la voirie ; la distance est alors affichée, avec une note de vigilance.
+const TYPES_FLOUS = { street: "Adresse sans numéro : le point est placé sur la voie, parcelle à vérifier.",
+  locality: "Lieu-dit : le point est approximatif, parcelle à vérifier.", municipality: "Commune seule : ajoutez la voie et le numéro." };
+function lignesCandidat(c){
+  const a = c.adresse || null;
+  const lib = a ? (a.libelle || a.label || [a.numero, a.voie, a.commune].filter(Boolean).join(" ")) : "Point choisi";
+  const parcelles = [].concat(c.parcelle ? [c.parcelle] : [], c.autres || [], c.parcelles || []);
+  const flou = a && TYPES_FLOUS[a.type] ? '<span class="vigie">' + echap(TYPES_FLOUS[a.type]) + "</span>" : "";
+  if(!parcelles.length) return ['<li>' + echap(lib) + flou + '<br><span class="aide">' + echap(c.cause || "Aucune parcelle trouvée.") + "</span></li>"];
+  return parcelles.map((p) => {
+    const loin = c.elargi_m ? '<span class="vigie">Le point de l\'adresse tombe hors parcelle (voirie probable) : parcelle voisine' +
+      (p.distance_m != null ? ", à environ " + echap(p.distance_m) + " m du point" : "") + ". À vérifier avant de retenir.</span>" : "";
+    return '<li>' + echap(lib) + flou + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + loin +
+      '<br><button type="button" data-ref="' + echap(p.reference) + '">Retenir cette parcelle</button></li>';
+  });
+}
+function afficherCandidats(candidats){
+  const lignes = []; let trouve = 0;
+  candidats.forEach((c) => { if(c.parcelle || (c.parcelles || []).length) trouve++; lignesCandidat(c).forEach((l) => lignes.push(l)); });
+  $("cands").innerHTML = lignes.join("") || '<li class="aide">Aucune parcelle trouvée.</li>';
+  message(trouve ? "Vérifiez la commune et le numéro avant de retenir une parcelle." : "");
+  $("cands").querySelectorAll("[data-ref]").forEach((b) => b.addEventListener("click", () => retenir(b.dataset.ref)));
+}
+async function chercher(url){
   message("Recherche…"); $("cands").innerHTML = "";
   try{
-    const r = await fetch("/api/ou?n=3&adresse=" + encodeURIComponent(a)); const d = await r.json();
-    if(d.resultat === "ECHEC" || !d.candidats){ message(d.cause || "Adresse introuvable.", true); return; }
-    const lignes = [];
-    d.candidats.forEach((c) => {
-      const lib = c.adresse ? (c.adresse.libelle || c.adresse.label || [c.adresse.numero, c.adresse.voie, c.adresse.commune].filter(Boolean).join(" ")) : "";
-      (c.parcelles || []).forEach((p) => lignes.push('<li>' + echap(lib) + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + '<br><button type="button" data-ref="' + echap(p.reference) + '">Retenir cette parcelle</button></li>'));
-      if(!(c.parcelles || []).length && c.cause) lignes.push('<li>' + echap(lib) + '<br><span class="aide">' + echap(c.cause) + "</span></li>");
-    });
-    $("cands").innerHTML = lignes.join("") || '<li class="aide">Aucune parcelle trouvée.</li>';
-    message(lignes.length ? "Vérifiez la commune et le numéro avant de retenir une parcelle." : "");
-    $("cands").querySelectorAll("[data-ref]").forEach((b) => b.addEventListener("click", () => retenir(b.dataset.ref)));
+    const r = await fetch(url); const d = await r.json();
+    if(d.candidats) afficherCandidats(d.candidats);
+    else if(d.resultat) afficherCandidats([d]);           // recherche par point : un seul résultat
+    else message(d.cause || "Adresse introuvable.", true);
+    if(d.resultat === "ECHEC" && !d.candidats && !d.point) { $("cands").innerHTML = ""; message(d.cause || "Adresse introuvable.", true); }
   }catch(x){ message("RISQUES ne répond pas. Réessayez.", true); }
+}
+$("f-adresse").addEventListener("submit", (e) => {
+  e.preventDefault(); fermerPropos();
+  const a = $("adresse").value.trim(); if(!a) return;
+  chercher("/api/ou?n=3&elargir=1&adresse=" + encodeURIComponent(a));
 });
+
+// ---------- Propositions d'adresses pendant la frappe (Base Adresse Nationale, par le serveur de RISQUES) ----------
+let propos = [], actif = -1, minuterie = 0, tour = 0;
+function fermerPropos(){ clearTimeout(minuterie); tour++; propos = []; actif = -1; $("propos").hidden = true; $("propos").innerHTML = ""; $("adresse").setAttribute("aria-expanded", "false"); }
+function marquer(i){
+  actif = i;
+  $("propos").querySelectorAll("li").forEach((li, k) => { li.classList.toggle("actif", k === i); li.setAttribute("aria-selected", k === i ? "true" : "false"); });
+  const li = $("propos").children[i]; if(li && li.scrollIntoView) li.scrollIntoView({block: "nearest"});
+}
+function choisir(i){
+  const s = propos[i]; if(!s) return;
+  $("adresse").value = s.libelle; fermerPropos();
+  if(s.type === "municipality"){ message(TYPES_FLOUS.municipality, true); $("cands").innerHTML = ""; $("adresse").focus(); return; }
+  message("Recherche…"); $("cands").innerHTML = "";
+  fetch("/api/ou?elargir=1&latlon=" + s.lon + "," + s.lat).then((r) => r.json()).then((d) => afficherCandidats([Object.assign({adresse: s}, d)]))
+    .catch(() => message("RISQUES ne répond pas. Réessayez.", true));
+}
+const ETIQUETTES = { housenumber: "", street: "voie, sans numéro", locality: "lieu-dit", municipality: "commune" };
+async function proposer(){
+  const q = $("adresse").value.trim(); const moi = ++tour;
+  if(q.length < 4){ fermerPropos(); return; }
+  try{
+    const r = await fetch("/api/ou?n=6&suggere=" + encodeURIComponent(q)); const d = await r.json();
+    if(moi !== tour) return;                               // une frappe plus récente est partie entre-temps
+    propos = d.suggestions || [];
+    if(!propos.length){ fermerPropos(); return; }
+    $("propos").innerHTML = propos.map((s, k) => '<li role="option" data-k="' + k + '">' + echap(s.libelle) + (ETIQUETTES[s.type] ? "<small>" + echap(ETIQUETTES[s.type]) + "</small>" : "") + "</li>").join("");
+    $("propos").hidden = false; actif = -1; $("adresse").setAttribute("aria-expanded", "true");
+  }catch(x){ /* pas de proposition : le bouton « Chercher » reste disponible */ }
+}
+$("adresse").addEventListener("input", () => { clearTimeout(minuterie); minuterie = setTimeout(proposer, 250); });
+$("adresse").addEventListener("keydown", (e) => {
+  if($("propos").hidden || !propos.length) return;
+  if(e.key === "ArrowDown"){ e.preventDefault(); marquer((actif + 1) % propos.length); }
+  else if(e.key === "ArrowUp"){ e.preventDefault(); marquer((actif - 1 + propos.length) % propos.length); }
+  else if(e.key === "Enter" && actif >= 0){ e.preventDefault(); choisir(actif); }
+  else if(e.key === "Escape"){ fermerPropos(); }
+});
+// « mousedown » et non « click » : le choix doit partir avant que le champ perde la main
+$("propos").addEventListener("mousedown", (e) => { const li = e.target.closest("li[data-k]"); if(li){ e.preventDefault(); choisir(+li.dataset.k); } });
+$("adresse").addEventListener("blur", () => setTimeout(() => { if(document.activeElement !== $("adresse")) fermerPropos(); }, 150));
 $("f-ref").addEventListener("submit", (e) => {
   e.preventDefault();
   const r = normaliser($("ref").value);
