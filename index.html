@@ -70,7 +70,9 @@
   .propos li small{display:block;color:var(--gris);font-size:12px}
   .propos li.actif,.propos li:hover{background:rgba(51,131,139,.14)}
   .cands .vigie{display:block;color:#A65A00;font-size:12.5px;margin-top:2px}
-  .cands .vigie + br{display:none}
+  .cands .rattachee{display:block;color:var(--titreTete);font-size:12.5px;margin-top:2px}
+  .cands .vigie + br,.cands .rattachee + br{display:none}
+  .cands .rattachee ~ button{margin-top:8px}
   .cands .vigie ~ button{margin-top:8px}
   @media (prefers-color-scheme:dark){.cands .vigie{color:#F2B25C}}
   @media (max-width:560px){header.tete{padding:14px 16px;gap:8px 14px}.tete .titre{padding-left:0;border-left:0;flex-basis:100%}header.tete h1{font-size:25px}header.tete .picto{display:none}}
@@ -129,6 +131,9 @@ function retenir(ref){
   $("s-docs").scrollIntoView({behavior: "smooth", block: "nearest"});
 }
 const echap = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// 02/01/2027 (JFD : « pourquoi tu ne trouves pas directement la bonne parcelle ? ») — quand la Base Adresse Nationale
+// rattache une parcelle à l'adresse, le serveur la rend seule (source_parcelle = « ban ») : elle s'affiche avec sa mention ;
+// la recherche par le point, élargie à 10 m puis 25 m, ne sert plus que lorsque la base ne donne rien.
 // 01/01/2027 — affichage des parcelles trouvées. CORRIGÉ : la page lisait « parcelles », le serveur rend « parcelle »
 // (la plus probable) et « autres » : aucune parcelle trouvée ne s'affichait. Recherche élargie (10 m puis 25 m) demandée
 // au serveur quand le point de l'adresse tombe sur la voirie ; la distance est alors affichée, avec une note de vigilance.
@@ -141,6 +146,14 @@ function lignesCandidat(c){
   const flou = a && TYPES_FLOUS[a.type] ? '<span class="vigie">' + echap(TYPES_FLOUS[a.type]) + "</span>" : "";
   if(!parcelles.length) return ['<li>' + echap(lib) + flou + '<br><span class="aide">' + echap(c.cause || "Aucune parcelle trouvée.") + "</span></li>"];
   return parcelles.map((p) => {
+    if(c.source_parcelle === "ban"){
+      const note = p.au_point
+        ? '<span class="vigie">Parcelle où tombe le point de l\'adresse, différente de celle que la Base Adresse Nationale rattache à l\'adresse. À vérifier avant de retenir.</span>'
+        : '<span class="rattachee">Parcelle rattachée à cette adresse par la Base Adresse Nationale' + (c.adresse_certifiee ? " (adresse certifiée par la commune)" : "") + ". À vérifier avant de retenir.</span>" +
+          (p.non_retrouvee_au_cadastre ? '<span class="vigie">Référence non retrouvée au cadastre : à contrôler.</span>' : "");
+      return '<li>' + echap(lib) + flou + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + note +
+        '<br><button type="button" data-ref="' + echap(p.reference) + '">Retenir cette parcelle</button></li>';
+    }
     const loin = c.elargi_m ? '<span class="vigie">Le point de l\'adresse tombe hors parcelle (voirie probable) : parcelle voisine' +
       (p.distance_m != null ? (p.distance_m < 1 ? ", à moins d'un mètre du point" : ", à environ " + echap(p.distance_m) + " m du point") : "") + ". À vérifier avant de retenir.</span>" : "";
     return '<li>' + echap(lib) + flou + '<br><span class="ref">' + echap(p.reference) + '</span>' + (p.contenance_m2 ? " — " + echap(p.contenance_m2) + " m²" : "") + loin +
@@ -183,7 +196,7 @@ function choisir(i){
   $("adresse").value = s.libelle; fermerPropos();
   if(s.type === "municipality"){ message(TYPES_FLOUS.municipality, true); $("cands").innerHTML = ""; $("adresse").focus(); return; }
   message("Recherche…"); $("cands").innerHTML = "";
-  fetch("/api/ou?elargir=1&latlon=" + s.lon + "," + s.lat).then((r) => r.json()).then((d) => afficherCandidats([Object.assign({adresse: s}, d)]))
+  fetch("/api/ou?elargir=1&latlon=" + s.lon + "," + s.lat + (s.id ? "&id=" + encodeURIComponent(s.id) : "")).then((r) => r.json()).then((d) => afficherCandidats([Object.assign({adresse: s}, d)]))
     .catch(() => message("RISQUES ne répond pas. Réessayez.", true));
 }
 const ETIQUETTES = { housenumber: "", street: "voie, sans numéro", locality: "lieu-dit", municipality: "commune" };
