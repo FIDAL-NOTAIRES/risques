@@ -27,9 +27,19 @@
 //                                      rangees de la plus proche a la plus eloignee,
 //                                      avec distance_m et elargi_m. Sans ce parametre,
 //                                      rien ne change pour les outils qui appellent /api/ou.
+//
+// 02/01/2027 (JFD : « pourquoi tu ne trouves pas directement la bonne parcelle ? ») —
+// avec elargir=1, la PARCELLE RATTACHEE A L'ADRESSE par la Base Adresse Nationale est
+// demandee d'abord (fiche de l'adresse : plateforme.adresse.data.gouv.fr/lookup/<id>,
+// champ « parcelles », renseigne par la commune). Quand elle existe, elle sort seule,
+// avec source_parcelle = 'ban' ; si le point de l'adresse tombe dans une AUTRE parcelle,
+// celle-ci est ajoutee dans « autres » avec au_point = true. Quand la base ne donne rien,
+// la recherche par le point (puis 10 m, 25 m) reste la regle. Pour un appel par point :
+//   /api/ou?latlon=lon,lat&elargir=1&id=<identifiant de l'adresse>
 
 const BAN = 'https://api-adresse.data.gouv.fr/search';
 const IGN_CADASTRE = 'https://apicarto.ign.fr/api/cadastre/parcelle';
+const BAN_FICHE = 'https://plateforme.adresse.data.gouv.fr/lookup/';
 
 export default async function handler(req, res) {
   const debut = Date.now();
@@ -52,7 +62,8 @@ export default async function handler(req, res) {
         cause: 'latlon attendu : longitude,latitude (séparateur décimal : le point)'
       });
     }
-    const r = await parcelleAuPoint(p[0], p[1], elargir);
+    const idAdresse = elargir && req.query.id ? req.query.id.toString() : '';
+    const r = await parcellePourAdresse(p[0], p[1], elargir, idAdresse);
     return res.status(200).json({
       horodatage: new Date().toISOString(),
       point: { longitude: p[0], latitude: p[1] },
@@ -73,7 +84,7 @@ export default async function handler(req, res) {
     }
     const out = [];
     for (const a of adresses) {
-      const r = await parcelleAuPoint(a.lon, a.lat, elargir);
+      const r = await parcellePourAdresse(a.lon, a.lat, elargir, elargir ? a.id : '');
       out.push({ adresse: a, ...r });
       await pause(120);
     }
@@ -97,6 +108,71 @@ export default async function handler(req, res) {
 }
 
 // ---------------------------------------------------------------------------
+// Parcelle d'une adresse : celle que la Base Adresse Nationale lui rattache, si elle existe ;
+// sinon celle du point. Sans identifiant d'adresse (ou sans elargir), c'est parcelleAuPoint seule.
+async function parcellePourAdresse(lon, lat, elargir, idAdresse) {
+  const auPoint = await parcelleAuPoint(lon, lat, elargir);
+  if (!idAdresse || !/^[0-9A-Za-z_\-]{6,40}$/.test(idAdresse)) return auPoint;
+  const fiche = await ficheAdresse(idAdresse);
+  if (!fiche || !fiche.parcelles.length) return auPoint;
+
+  const trouvees = auPoint.resultat === 'SUCCES' ? [auPoint.parcelle, ...(auPoint.autres || [])] : [];
+  const rattachees = [];
+  for (const idu of fiche.parcelles.slice(0, 6)) {
+    const connue = trouvees.find(x => x.idu === idu);
+    rattachees.push(connue ? { ...connue, rattachee: true } : await parcelleParIdentifiant(idu));
+  }
+  // Le point tombe DANS une parcelle que la base ne cite pas : on la montre aussi, pour verification.
+  const divergentes = (auPoint.resultat === 'SUCCES' && !auPoint.elargi_m)
+    ? trouvees.filter(x => !fiche.parcelles.includes(x.idu)).map(x => ({ ...x, au_point: true }))
+    : [];
+  return {
+    resultat: 'SUCCES',
+    nombre: rattachees.length,
+    parcelle: rattachees[0],
+    autres: [...rattachees.slice(1), ...divergentes],
+    source_parcelle: 'ban',
+    adresse_certifiee: fiche.certifie,
+    remarque: divergentes.length
+      ? "La parcelle rattachée à l'adresse par la Base Adresse Nationale diffère de celle où tombe le point de l'adresse : à vérifier."
+      : "Parcelle rattachée à l'adresse par la Base Adresse Nationale" + (fiche.certifie ? ' (adresse certifiée par la commune)' : '') + '. À vérifier avant de retenir.'
+  };
+}
+
+// Fiche d'une adresse dans la Base Adresse Nationale : parcelles rattachees (identifiants a 14 caracteres).
+async function ficheAdresse(id) {
+  try {
+    const r = await fetch(BAN_FICHE + encodeURIComponent(id), { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
+    if (r.status !== 200) return null;
+    const j = await r.json();
+    const parcelles = (Array.isArray(j.parcelles) ? j.parcelles : []).map(String).filter(x => /^[0-9][0-9AB][0-9]{3}[0-9]{3}[0-9A-Z]{2}[0-9]{4}$/.test(x));
+    return { parcelles, certifie: j.certifie === true };
+  } catch { return null; }
+}
+
+// Fiche d'une parcelle connue par son identifiant (commune 5, prefixe 3, section 2, numero 4) ;
+// la contenance est lue au cadastre quand il repond. Paris, Lyon, Marseille : commune + arrondissement.
+async function parcelleParIdentifiant(idu) {
+  const insee = idu.slice(0, 5), prefixe = idu.slice(5, 8), section = idu.slice(8, 10), numero = idu.slice(10, 14);
+  const reference = `${insee}-${prefixe}-${section}-${numero}`;
+  const fiche = {
+    reference, commune: insee, section: section.replace(/^0/, ''), numero, contenance_m2: null, idu, rattachee: true,
+    appels_suivants: { etat_des_risques: `/api/erp?parcelle=${reference}`, cartographie: `/api/carte?parcelle=${reference}` }
+  };
+  try {
+    let q = `code_insee=${insee}`;
+    if (/^751\d\d$/.test(insee)) q = `code_insee=75056&code_arr=${insee.slice(2)}`;
+    else if (/^6938\d$/.test(insee)) q = `code_insee=69123&code_arr=${insee.slice(2)}`;
+    else if (/^132\d\d$/.test(insee)) q = `code_insee=13055&code_arr=${insee.slice(2)}`;
+    const r = await fetch(`${IGN_CADASTRE}?${q}&section=${section}&numero=${numero}&com_abs=${prefixe}&_limit=2`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
+    if (r.status === 200) {
+      const f = ((await r.json()).features || []).find(x => (x.properties || {}).idu === idu);
+      if (f) fiche.contenance_m2 = f.properties.contenance ?? null; else fiche.non_retrouvee_au_cadastre = true;
+    }
+  } catch { /* contenance non lue : la reference reste donnee */ }
+  return fiche;
+}
+
 async function parcelleAuPoint(lon, lat, elargir) {
   // Le module cadastre accepte une geometrie GeoJSON : un point suffit, et
   // l'API retourne la ou les parcelles qui l'intersectent.
@@ -120,10 +196,16 @@ async function parcelleAuPoint(lon, lat, elargir) {
         // La reference attendue par les endpoints v2 de Georisques suit le
         // format commune-prefixe-section-numero, chaque partie sur sa longueur
         // canonique : prefixe sur 3, section sur 2, numero sur 4.
-        const insee = p.code_insee || p.commune || '';
-        const prefixe = (p.com_abs || p.prefixe || '000').padStart(3, '0');
-        const section = (p.section || '').padStart(2, '0');
-        const numero = (p.numero || '').padStart(4, '0');
+        // 02/01/2027 — CORRIGE : a Paris, Lyon et Marseille le cadastre rend le code de la VILLE (75056) dans
+        // code_insee et l'arrondissement a part ; la reference partait donc avec 75056 et l'etat des risques
+        // etait etabli sur la parcelle de meme section et numero d'un AUTRE arrondissement (constate : BR 21
+        // du 8e rendue comme BR 21 du 7e). L'identifiant « idu » du cadastre porte le bon code (75108) : on
+        // le prend quand il est la ; ailleurs le resultat est identique a avant.
+        const idu = /^[0-9][0-9AB][0-9]{3}[0-9]{3}[0-9A-Z]{2}[0-9]{4}$/.test(p.idu || '') ? p.idu : '';
+        const insee = idu ? idu.slice(0, 5) : (p.code_insee || p.commune || '');
+        const prefixe = idu ? idu.slice(5, 8) : (p.com_abs || p.prefixe || '000').padStart(3, '0');
+        const section = idu ? idu.slice(8, 10) : (p.section || '').padStart(2, '0');
+        const numero = idu ? idu.slice(10, 14) : (p.numero || '').padStart(4, '0');
         const fiche = {
           reference: `${insee}-${prefixe}-${section}-${numero}`,
           commune: insee,
@@ -135,7 +217,7 @@ async function parcelleAuPoint(lon, lat, elargir) {
             cartographie: `/api/carte?parcelle=${insee}-${prefixe}-${section}-${numero}`
           }
         };
-        if (elargir) fiche.distance_m = rayon ? distanceAuContour(lon, lat, f.geometry) : 0;
+        if (elargir) { fiche.distance_m = rayon ? distanceAuContour(lon, lat, f.geometry) : 0; fiche.idu = p.idu || null; }
         return fiche;
       });
 
@@ -219,6 +301,7 @@ async function geocoder(adresse, n, frappe) {
     const j = await r.json();
     return (j.features || []).map(f => ({
       libelle: f.properties.label,
+      id: f.properties.id,
       type: f.properties.type,
       commune: f.properties.city,
       code_insee: f.properties.citycode,
