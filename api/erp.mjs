@@ -29,6 +29,9 @@
 //   /api/erp?parcelle=...&dossier=0042
 //   /api/erp?parcelle=...&cartes=0        sans cartographie, plus rapide
 //   /api/erp?parcelle=...&debug=1         restitue les donnees, pas le PDF
+//
+// 02/01/2027 — REFUS quand une source ne repond pas : aucun PDF, reponse 503 (page lisible, ou JSON
+// avec ?format=json). Voir sourcesMuettes et refuser plus bas.
 
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -61,6 +64,67 @@ const CARTES_IAL = {
   pprm: 'PPRM_ZONE_MINIER',
   old:  'DEBROUSSAILLEMENT'
 };
+
+// Sources interrogees pour l'etat des risques : libelle lisible de chacune. Toutes comptent — les huit
+// rubriques de R. 125-23, les arretes de catastrophe naturelle (R. 125-24, 5°) et les annexes.
+const SOURCES_ERP = {
+  pprt: 'Géorisques — plans de prévention des risques technologiques',
+  pprn: 'Géorisques — plans de prévention des risques naturels',
+  pprm: 'Géorisques — plans de prévention des risques miniers',
+  sismique: 'Géorisques — zonage sismique',
+  radon: 'Géorisques — potentiel radon',
+  old: 'Géorisques — obligations légales de débroussaillement',
+  catnat: 'Géorisques — arrêtés de catastrophe naturelle',
+  rga: 'Géorisques — retrait-gonflement des argiles',
+  casias: 'Géorisques — anciens sites industriels (CASIAS)',
+  icpe: 'Géorisques — installations classées',
+  commune: "Géoportail de l'urbanisme — commune (trait de côte)",
+  docurba: "Géoportail de l'urbanisme — document d'urbanisme",
+  zonage: "Géoportail de l'urbanisme — zonage"
+};
+
+function sourcesMuettes(d) {
+  const liste = [];
+  for (const [cle, libelle] of Object.entries(SOURCES_ERP)) {
+    const s = d[cle];
+    if (s && s.ok === true) continue;
+    liste.push({ cle, source: libelle,
+      motif: !s ? 'non interrogée' : s.code ? `réponse HTTP ${s.code}` : s.erreur ? 'réponse illisible ou absente' : 'sans réponse' });
+  }
+  return liste;
+}
+
+const ech = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Refus d'etablir l'etat : page lisible dans l'onglet ouvert par la page d'accueil ; JSON pour un appelant
+// qui le demande (?format=json ou en-tete Accept). Code 503 : le portefeuille et les autres outils n'y
+// voient pas un PDF et ne rangent donc aucun etat.
+function refuser(req, res, ref, muettes) {
+  const quand = new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris', dateStyle: 'long', timeStyle: 'short' });
+  const cause = "État des risques non établi : une ou plusieurs sources publiques n'ont pas répondu. Aucun document n'est produit, pour ne pas affirmer une absence de risque qui n'a pas été vérifiée.";
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Retry-After', '900');
+  const veutJson = req.query.format === 'json' || /application\/json/i.test(req.headers && req.headers.accept || '');
+  if (veutJson) {
+    return res.status(503).json({ resultat: 'ECHEC', motif: 'sources_muettes', cause, parcelle: ref, sources_muettes: muettes, horodatage: new Date().toISOString() });
+  }
+  const lignes = muettes.map(m => `<li><b>${ech(m.source)}</b> — ${ech(m.motif)}</li>`).join('');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  return res.status(503).send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>État des risques non établi</title>
+<style>body{margin:0;background:#F6F8FA;color:#0F2238;font:16px/1.55 "Segoe UI",system-ui,sans-serif}
+main{max-width:640px;margin:40px auto;padding:0 16px}
+.carte{background:#fff;border:1px solid #D9E1E8;border-left:6px solid #A01040;border-radius:12px;padding:20px 22px}
+h1{font:400 26px/1.2 Georgia,serif;margin:0 0 10px;color:#A01040} .ref{font-family:Consolas,monospace} li{margin:4px 0} .aide{color:#5B6B7A;font-size:14px}</style></head>
+<body><main><div class="carte">
+<h1>État des risques non établi</h1>
+<p>Parcelle <span class="ref">${ech(ref)}</span> — ${ech(quand)}.</p>
+<p>Une ou plusieurs sources publiques n'ont pas répondu. <b>Aucun document n'est produit</b> : un état des risques ne peut pas affirmer une absence de risque qui n'a pas été vérifiée.</p>
+<p>Sources sans réponse :</p><ul>${lignes}</ul>
+<p>Réessayez plus tard. Si le refus persiste plusieurs heures, la source est probablement en maintenance.</p>
+<p class="aide">Le rapport de synthèse reste disponible : il signale en jaune les rubriques non obtenues, mais il ne remplace pas l'état des risques.</p>
+</div></main></body></html>`);
+}
 
 export default async function handler(req, res) {
   const t0 = Date.now();
@@ -108,15 +172,25 @@ export default async function handler(req, res) {
       }
     }
 
+    const muettes = sourcesMuettes(donnees);
+
     if (req.query.debug === '1') {
       return res.status(200).json({
         horodatage: new Date().toISOString(),
         bien: { reference: ref, contenance: bien.contenance, centre: bien.centre },
+        sources_muettes: muettes,
         qualification: qualif,
         donnees,
         duree_ms: Date.now() - t0
       });
     }
+
+    // 02/01/2027 (JFD, « ok » au refus) — Une source qui ne repond pas n'est PAS une absence de risque.
+    // Jusqu'ici l'etat sortait « propre » (« aucun des risques... n'affecte le bien », « aucun arrete... »)
+    // quand Georisques etait en panne : constate le 02/01/2027 sur un etat de Paris 8e. Document signe par
+    // les parties et annexe a l'acte : s'il manque une source, AUCUN etat n'est produit. Le rapport de
+    // synthese, document de travail, continue de sortir avec ses rubriques « non obtenues » en jaune.
+    if (muettes.length) return refuser(req, res, ref, muettes);
 
     const pdf = await composer({ ref, dossier, bien, donnees, qualif, avecCartes });
     const nom = dossier ? `${dossier} ERP ${ref}.pdf` : `ERP ${ref}.pdf`;
